@@ -15,6 +15,7 @@ from backend.modules.mcp.helpers import (
     _normalize_windows_stdio_command,
     _qualify_name,
 )
+from backend.modules.mcp.stdio_policy import assert_stdio_launch_allowed
 from backend.modules.mcp.wrappers import (
     MCPPromptWrapper,
     MCPResourceCatalogWrapper,
@@ -94,6 +95,8 @@ async def _establish_mcp_session(
         try:
             await stack.__aenter__()
             if transport_type == "stdio":
+                # spawn 收口，导入与重连也经过这里
+                assert_stdio_launch_allowed(config)
                 command, args, env = _normalize_windows_stdio_command(
                     config.command, config.args, config.env,
                 )

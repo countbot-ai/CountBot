@@ -203,6 +203,13 @@ def _check_stdio(config: McpServerConfig, allowlist: tuple[str, ...]) -> None:
             if "\x00" in arg or "\n" in arg or "\r" in arg:
                 raise UserMcpError("参数不允许包含控制字符")
 
+    # 与管理员路径同源，加白名单也拦内联代码参数
+    from backend.modules.mcp.stdio_policy import stdio_command_errors
+
+    policy_errors = stdio_command_errors(command, config.args, config.env)
+    if policy_errors:
+        raise UserMcpError(policy_errors[0])
+
 
 def _check_env(config: McpServerConfig) -> None:
     if not config.env:

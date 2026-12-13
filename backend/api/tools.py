@@ -55,6 +55,15 @@ class ListToolsResponse(BaseModel):
     tools: List[ToolDefinition] = Field(..., description="工具列表")
 
 
+# 会拉起子 agent / 外部代理 / 工作流的工具，只能走聊天入口
+INDIRECT_EXECUTOR_TOOLS = frozenset({
+    "spawn",
+    "workflow_run",
+    "dynamic_workflow_run",
+    "external_coding_agent",
+})
+
+
 class ConversationHistoryResponse(BaseModel):
     """工具调用对话历史响应"""
     
@@ -138,6 +147,18 @@ async def execute_tool(request: ExecuteToolRequest) -> ExecuteToolResponse:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Tool '{request.tool}' is not available for direct execution"
+            )
+
+        # 间接执行器会绕过上面的隐藏名单拿到执行能力
+        if request.tool in INDIRECT_EXECUTOR_TOOLS:
+            logger.warning(f"Blocked attempt to execute indirect executor: {request.tool}")
+            return ExecuteToolResponse(
+                result="",
+                success=False,
+                error=(
+                    f"Tool '{request.tool}' cannot be invoked directly; "
+                    "use the chat interface so the run stays auditable."
+                ),
             )
         
         tools = get_tool_registry()

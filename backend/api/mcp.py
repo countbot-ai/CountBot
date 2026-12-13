@@ -23,6 +23,19 @@ def _get_mcp_config() -> McpConfig:
     return config_loader.config.mcp
 
 
+def _is_stdio(server: McpServerConfig) -> bool:
+    if server.transport:
+        return server.transport == "stdio"
+    return bool(server.command)
+
+
+def _command_preview(server: McpServerConfig) -> str:
+    """确认弹窗展示的命令原文，超长截断。"""
+    parts = [server.command, *(server.args or [])]
+    text = " ".join(str(p) for p in parts).strip()
+    return text if len(text) <= 300 else text[:300] + "…"
+
+
 def _parse_claude_desktop_format(
     data: Dict[str, Any],
     existing_servers: list[McpServerConfig] | None = None,
@@ -213,23 +226,42 @@ async def test_server(data: Dict[str, Any]):
     if errors:
         return {"success": False, "message": f"Validation failed: {', '.join(errors)}"}
 
+    # stdio 测试会在本机起进程，要求显式确认
+    if _is_stdio(server_config) and not data.get("confirm_command"):
+        return {
+            "success": False,
+            "confirmation_required": True,
+            "command_preview": _command_preview(server_config),
+            "message": "测试 stdio 服务器会在本机运行命令，请确认后重试（confirm_command=true）",
+        }
+
     try:
         from backend.modules.mcp.client import test_mcp_server
         result = await test_mcp_server(server_config)
 
-        # 如果测试成功且 MCP 已启用，自动连接该服务器
-        if result.get("success") and config_loader.config.mcp.enabled:
+        # 只自动连接已落库且命令一致的服务器
+        server_id = server_config.id or server_config.name or "unknown"
+        saved = next(
+            (
+                s for s in config_loader.config.mcp.registry.servers
+                if (s.id or s.name) == server_id
+                and s.command == server_config.command
+                and list(s.args or []) == list(server_config.args or [])
+                and (s.env or {}) == (server_config.env or {})
+            ),
+            None,
+        )
+        if result.get("success") and config_loader.config.mcp.enabled and saved is not None:
             try:
                 from backend.modules.mcp.client import McpClientManager
                 manager = McpClientManager.get_instance()
-                server_id = server_config.id or server_config.name or "unknown"
-                manager._server_configs[server_id] = server_config
+                manager._server_configs[server_id] = saved
 
                 if server_id in manager._conn_tasks:
                     await manager.reconnect_server(server_id)
                 else:
                     import asyncio
-                    task = asyncio.create_task(manager.connect([server_config]))
+                    task = asyncio.create_task(manager.connect([saved]))
                     # 添加错误回调
                     def on_error(t):
                         if t.exception():
@@ -302,6 +334,14 @@ async def import_config(data: Dict[str, Any]):
 
     if not new_servers:
         return {"success": False, "message": "No servers found in imported data"}
+
+    # 导入会写进 config.json 并自动拉起，同样要校验
+    errors = _validator.validate_registry(new_servers)
+    if errors:
+        return {
+            "success": False,
+            "message": f"Validation failed: {'; '.join(errors[:3])}",
+        }
 
     existing_ids = {s.id or s.name for s in existing_servers}
 

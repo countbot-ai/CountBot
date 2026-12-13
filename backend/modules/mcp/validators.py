@@ -7,6 +7,7 @@ from typing import List
 from urllib.parse import urlparse
 
 from backend.modules.config.schema import McpServerConfig
+from backend.modules.mcp.stdio_policy import stdio_command_errors
 
 
 class McpConfigValidator:
@@ -23,13 +24,6 @@ class McpConfigValidator:
     MAX_TIMEOUT = 300
     MIN_CONNECT_TIMEOUT = 5
     MAX_CONNECT_TIMEOUT = 60
-
-    # 危险的命令模式
-    DANGEROUS_COMMANDS = {
-        "rm", "del", "format", "mkfs", "dd",
-        "shutdown", "reboot", "halt",
-        ">", ">>", "|", "&&", "||", ";",
-    }
 
     def validate_server(self, config: McpServerConfig) -> List[str]:
         """验证服务器配置"""
@@ -80,51 +74,19 @@ class McpConfigValidator:
         return ""
 
     def _validate_stdio_config(self, config: McpServerConfig) -> List[str]:
-        """验证stdio配置"""
-        errors = []
-
-        if not config.command:
-            errors.append("stdio transport requires 'command'")
+        """校验 stdio 配置：结构性策略 + 命令可用性。"""
+        errors = stdio_command_errors(config.command, config.args, config.env)
+        if errors:
             return errors
 
         command = config.command.strip()
-        if not command:
-            errors.append("Command cannot be empty")
-            return errors
-
-        command_lower = command.lower()
-        for dangerous in self.DANGEROUS_COMMANDS:
-            if dangerous in command_lower:
-                errors.append(
-                    f"Command contains potentially dangerous pattern: '{dangerous}'"
-                )
-
         # 验证命令是否可执行（仅在非Windows或.exe文件时）
         if os.name != "nt" or not command.lower().endswith((".exe", ".com")):
-            # 检查是否在PATH中
-            if not shutil.which(command.split()[0]):
+            if not shutil.which(command):
                 errors.append(
-                    f"Command '{command.split()[0]}' not found in PATH. "
+                    f"Command '{command}' not found in PATH. "
                     f"Please ensure it's installed and accessible."
                 )
-
-        if config.args:
-            for arg in config.args:
-                if not isinstance(arg, str):
-                    errors.append(f"Invalid argument type: {type(arg).__name__}")
-                arg_lower = arg.lower()
-                for dangerous in self.DANGEROUS_COMMANDS:
-                    if dangerous in arg_lower:
-                        errors.append(
-                            f"Argument contains potentially dangerous pattern: '{dangerous}'"
-                        )
-
-        if config.env:
-            for key, value in config.env.items():
-                if not isinstance(key, str) or not isinstance(value, str):
-                    errors.append(f"Invalid env variable: {key}={value}")
-                if not key.strip():
-                    errors.append("Environment variable name cannot be empty")
 
         return errors
 
