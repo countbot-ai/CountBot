@@ -210,6 +210,12 @@ class ChannelDirectRouteMixin:
                         f"[{msg.channel}] Failed to backfill direct-mode tool message_id: {e}"
                     )
 
+            # 直连模式也要进群共享时间线，否则其他机器人只看到问题看不到答案
+            try:
+                await self._record_group_bot_reply(msg, session_route, result)
+            except Exception as e:
+                logger.warning(f"[{msg.channel}] Failed to record direct reply in timeline: {e}")
+
             await self._send_reply(msg, result)
             duration = time.time() - start_time
             logger.info(
