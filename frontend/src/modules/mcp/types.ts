@@ -27,6 +27,9 @@ export interface McpServerTestResult {
     message: string
     resolved_command?: string | null
     normalized_url?: string | null
+    /** stdio 测试待用户确认运行该命令 */
+    confirmation_required?: boolean
+    command_preview?: string
 }
 
 export interface McpOverviewData {

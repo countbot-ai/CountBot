@@ -807,7 +807,10 @@
         "connected": "已连接",
         "disconnected": "未连接",
         "enableLabel": "启用"
-      }
+      },
+      "runCommandTitle": "确认运行本机命令",
+      "runCommandMessage": "测试 stdio 服务器会在本机启动下面这条命令，它拥有和 CountBot 相同的权限。确认这是你自己填写的配置再继续：\n{command}",
+      "runCommandConfirm": "运行"
     },
     "externalTools": {
       "overviewLabel": "编程工具",

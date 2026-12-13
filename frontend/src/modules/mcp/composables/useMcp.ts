@@ -72,16 +72,17 @@ export function useMcp() {
         }
     }
 
-    async function testServer(server: McpServerConfig) {
+    async function testServer(server: McpServerConfig, confirmCommand = false) {
         const key = server.id || server.name || 'unknown'
         try {
-            testResults.value[key] = await mcpApi.testServer(server)
+            testResults.value[key] = await mcpApi.testServer(server, confirmCommand)
         } catch (e: any) {
             testResults.value[key] = {
                 success: false,
                 message: e?.message || 'Test failed',
             }
         }
+        return testResults.value[key]
     }
 
     function addServer() {

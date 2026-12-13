@@ -17,8 +17,14 @@ export const mcpApi = {
         return res.data ?? res
     },
 
-    testServer: async (server: McpServerConfig): Promise<McpServerTestResult> => {
-        const res = await apiClient.post('/mcp/test', { server })
+    testServer: async (
+        server: McpServerConfig,
+        confirmCommand = false,
+    ): Promise<McpServerTestResult> => {
+        const res = await apiClient.post('/mcp/test', {
+            server,
+            confirm_command: confirmCommand,
+        })
         return res.data ?? res
     },
 

@@ -309,9 +309,29 @@ async function handleDelete(index: number) {
 }
 
 async function handleTestServer(server: McpServerConfig) {
-  testingServerId.value = server.id || server.name || null
-  await testServer(server)
-  testingServerId.value = null
+  const key = server.id || server.name || null
+  testingServerId.value = key
+  try {
+    const result = await testServer(server)
+    // stdio 测试会起进程，先让用户确认命令原文
+    if (result?.confirmation_required) {
+      testingServerId.value = null
+      const approved = await confirm({
+        title: t('settings.mcp.runCommandTitle'),
+        message: t('settings.mcp.runCommandMessage', {
+          command: result.command_preview || server.command,
+        }),
+        type: 'warning',
+        confirmText: t('settings.mcp.runCommandConfirm'),
+        confirmVariant: 'warning',
+      })
+      if (!approved) return
+      testingServerId.value = key
+      await testServer(server, true)
+    }
+  } finally {
+    testingServerId.value = null
+  }
 }
 
 async function handleImport() {

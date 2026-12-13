@@ -805,7 +805,10 @@
         "connected": "Connected",
         "disconnected": "Disconnected",
         "enableLabel": "Enable"
-      }
+      },
+      "runCommandTitle": "Confirm running a local command",
+      "runCommandMessage": "Testing a stdio server starts the following command on this machine with the same privileges as CountBot. Continue only if you entered this configuration yourself:\n{command}",
+      "runCommandConfirm": "Run"
     },
     "externalTools": {
       "overviewLabel": "Coding Tools",
