@@ -232,7 +232,7 @@ async def test_server(data: Dict[str, Any]):
             "success": False,
             "confirmation_required": True,
             "command_preview": _command_preview(server_config),
-            "message": "测试 stdio 服务器会在本机运行命令，请确认后重试（confirm_command=true）",
+            "message": "Testing a stdio server runs a command on this machine; retry with confirm_command=true",
         }
 
     try:

@@ -167,6 +167,8 @@ def test_test_endpoint_requires_confirmation(monkeypatch):
     assert body["success"] is False
     assert body["confirmation_required"] is True
     assert "python3" in body["command_preview"]
+    # 接口文案统一英文，中文由前端 i18n 渲染
+    assert body["message"].isascii()
 
 
 def test_test_endpoint_rejects_payload_even_when_confirmed(monkeypatch):
