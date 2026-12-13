@@ -608,13 +608,23 @@ async def websocket_endpoint(websocket: WebSocket):
     from backend.modules.providers.registry import get_provider_metadata
     from backend.modules.tools.setup import register_all_tools
 
-    from backend.modules.auth.middleware import AUTH_COOKIE_NAME, is_direct_local_client
+    from backend.modules.auth.middleware import (
+        AUTH_COOKIE_NAME,
+        is_direct_local_client,
+        is_local_hostname,
+        is_local_websocket_origin,
+    )
     from backend.modules.auth.router import get_password_hash as get_ws_password_hash
     from backend.modules.multiuser.identity import anonymous_admin, resolve_session_user
     from backend.modules.multiuser.settings import load_settings
 
     client_ip = websocket.client.host if websocket.client and websocket.client.host else None
-    is_local = is_direct_local_client(client_ip, websocket.headers.keys())
+    # WebSocket 无 CORS 预检，Host 与 Origin 都要校验
+    is_local = (
+        is_direct_local_client(client_ip, websocket.headers.keys())
+        and is_local_hostname(websocket.url.hostname)
+        and is_local_websocket_origin(websocket.headers.get("origin"))
+    )
 
     token = websocket.cookies.get(AUTH_COOKIE_NAME)
     if not token:

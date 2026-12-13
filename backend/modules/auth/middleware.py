@@ -7,6 +7,7 @@ import secrets
 import string
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from urllib.parse import urlparse
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -122,9 +123,39 @@ def is_direct_local_client(client_ip: str | None, header_keys: Iterable[str]) ->
     return not any(header in normalized_headers for header in _FORWARDED_HEADER_NAMES)
 
 
+def is_local_hostname(hostname: str | None) -> bool:
+    """Host 是否回环名，忽略端口与 IPv6 方括号；rebinding 下只有 Host 可信。"""
+    if not hostname:
+        return False
+    normalized = hostname.strip().strip("[]").lower()
+    return _is_loopback_host(normalized)
+
+
 def _is_local_request(request: Request) -> bool:
     client_ip = request.client.host if request.client and request.client.host else None
-    return is_direct_local_client(client_ip, request.headers.keys())
+    if not is_direct_local_client(client_ip, request.headers.keys()):
+        return False
+    # Host 缺失时 Starlette 回落到 server 地址，等价本机直连
+    return is_local_hostname(request.url.hostname)
+
+
+def is_local_websocket_origin(origin: str | None) -> bool:
+    """Origin 是否本机页面；缺失放行（CLI/桌面端），仍受 Host 约束。"""
+    if origin is None or not origin.strip():
+        return True
+    if origin.strip().lower() == "null":
+        return False
+    try:
+        parsed = urlparse(origin.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https", "ws", "wss"}:
+        return False
+    try:
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return is_local_hostname(hostname)
 
 
 async def _local_bypass_allowed() -> bool:
