@@ -151,42 +151,61 @@ def test_is_local_websocket_origin(origin, expected):
     assert is_local_websocket_origin(origin) is expected
 
 
-def _ws_outcome(headers: dict, peer=LOOPBACK_PEER):
-    """真实 /ws/chat 握手：4001 为鉴权拒绝，其它结果均视为已通过鉴权。"""
-    from backend.app import app
+@pytest.fixture
+def ws_probe(monkeypatch):
+    """真实 /ws/chat 握手；密码状态由参数决定，不依赖本机数据库。"""
+    from backend.modules.auth import router as auth_router
 
-    client = TestClient(app, client=peer, raise_server_exceptions=False)
-    try:
-        with client.websocket_connect("/ws/chat", headers=headers) as ws:
-            ws.receive_text()
-    except Exception as exc:  # noqa: BLE001 - 需要区分「拒绝」与「已进入业务分支」
-        code = getattr(exc, "code", None)
-        return code if code is not None else "passed-auth"
-    return "passed-auth"
+    def _probe(headers: dict, peer=LOOPBACK_PEER, password_hash: str = "set"):
+        async def _hash() -> str:
+            return "$2b$12$placeholderhashplaceholderhash" if password_hash else ""
+
+        monkeypatch.setattr(auth_router, "get_password_hash", _hash)
+
+        from backend.app import app
+
+        client = TestClient(app, client=peer, raise_server_exceptions=False)
+        try:
+            with client.websocket_connect("/ws/chat", headers=headers) as ws:
+                ws.receive_text()
+        except Exception as exc:  # noqa: BLE001 - 需要区分「拒绝」与「已进入业务分支」
+            code = getattr(exc, "code", None)
+            return code if code is not None else "passed-auth"
+        return "passed-auth"
+
+    return _probe
 
 
-def test_ws_rejects_cross_site_origin(single_user_defaults):
-    assert _ws_outcome({"Host": "127.0.0.1:8000", "Origin": "http://evil.example"}) == 4001
+def test_ws_rejects_cross_site_origin(single_user_defaults, ws_probe):
+    assert ws_probe({"Host": "127.0.0.1:8000", "Origin": "http://evil.example"}) == 4001
 
 
-def test_ws_rejects_foreign_host(single_user_defaults):
-    assert _ws_outcome(
+def test_ws_rejects_foreign_host(single_user_defaults, ws_probe):
+    assert ws_probe(
         {"Host": "evil.example:8000", "Origin": "http://127.0.0.1:8000"}
     ) == 4001
 
 
-def test_ws_allows_local_origin(single_user_defaults):
-    assert _ws_outcome(
+def test_ws_allows_local_origin(single_user_defaults, ws_probe):
+    assert ws_probe(
         {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
     ) == "passed-auth"
 
 
-def test_ws_allows_client_without_origin(single_user_defaults):
-    assert _ws_outcome({"Host": "127.0.0.1:8000"}) == "passed-auth"
+def test_ws_allows_client_without_origin(single_user_defaults, ws_probe):
+    assert ws_probe({"Host": "127.0.0.1:8000"}) == "passed-auth"
 
 
-def test_ws_rejects_remote_peer(single_user_defaults):
-    assert _ws_outcome(
+def test_ws_rejects_remote_peer(single_user_defaults, ws_probe):
+    assert ws_probe(
         {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"},
         peer=REMOTE_PEER,
     ) == 4001
+
+
+def test_ws_rejects_cross_site_origin_before_setup(single_user_defaults, ws_probe):
+    """未设密码时走 4003，跨站握手同样进不去。"""
+    assert ws_probe(
+        {"Host": "127.0.0.1:8000", "Origin": "http://evil.example"},
+        password_hash="",
+    ) == 4003
