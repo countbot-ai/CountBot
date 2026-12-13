@@ -266,6 +266,13 @@ async def lifespan(app: FastAPI):
         dedup_window=10
     )
     app.state.message_queue = message_queue
+    # 让 handoff_to_bot 在任意装配路径下都能找到进程内总线
+    try:
+        from backend.modules.channels.bus_registry import set_message_bus
+
+        set_message_bus(message_queue)
+    except Exception as e:
+        logger.warning(f"Failed to register message bus for tools: {e}")
     rate_limiter = RateLimiter(rate=10, per=60)
     logger.info("Message queue and rate limiter created")
 

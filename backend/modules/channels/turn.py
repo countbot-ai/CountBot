@@ -160,6 +160,12 @@ class ChannelAgentTurnMixin:
         # 剥离工作流元数据注释
         channel_response = _WORKFLOW_META_RE.sub("", response).strip()
 
+        # 写入群共享时间线：其他机器人下一轮能看到这次回答
+        try:
+            await self._record_group_bot_reply(msg, session_route, channel_response or response)
+        except Exception as e:
+            logger.warning(f"[{msg.channel}] Failed to record bot reply in timeline: {e}")
+
         # 非流式模式才需要发送回复
         if not stream_handler:
             await self._send_reply(msg, channel_response or response)

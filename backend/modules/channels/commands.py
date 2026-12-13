@@ -60,6 +60,9 @@ class ChannelCommandMixin:
             self._active_sessions = {}
         self._active_sessions[self._get_chat_key(msg)] = session_id
 
+        # 群共享时间线需要一条重置边界，否则新会话仍能看见旧对话
+        await self._record_group_session_reset(msg, session_route)
+
         await self._send_reply(
             msg, 
             f"新会话已创建\n\n"
@@ -189,6 +192,8 @@ class ChannelCommandMixin:
             f"历史记录已清除\n\n"
             f"已删除 {deleted_count} 条消息"
         )
+        # 被删的消息仍在群共享时间线里，不打边界 /clear 看起来无效
+        await self._record_group_session_reset(msg, _resolve_session_route(msg))
 
 
     async def _handle_stop_command(self, msg: InboundMessage) -> None:

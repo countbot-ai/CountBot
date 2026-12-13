@@ -117,6 +117,9 @@ class FeishuWebSocketWorker:
                     getattr(getattr(sender, "sender_id", None), "open_id", None)
                     or "unknown"
                 ),
+                # 飞书用 sender_type 区分 user / bot；多机器人协同必须保留，
+                # 否则「同事机器人说的话」和「人说的话」在系统里无法区分。
+                "sender_type": str(getattr(sender, "sender_type", "") or "user"),
                 "chat_id": message.chat_id,
                 "chat_type": message.chat_type,
                 "create_time": getattr(message, "create_time", None),
@@ -126,7 +129,10 @@ class FeishuWebSocketWorker:
                 "thread_id": getattr(message, "thread_id", None),
                 "root_id": getattr(message, "root_id", None),
                 "parent_id": getattr(message, "parent_id", None),
-                "mentions": self._serialize_mentions(message),
+                "mentions": self._merge_mentions(
+                    self._serialize_mentions(message),
+                    self._serialize_post_mentions(content, msg_type),
+                ),
             }
 
             try:
@@ -162,6 +168,74 @@ class FeishuWebSocketWorker:
                 }
             )
         return serialized
+
+    @staticmethod
+    def _serialize_post_mentions(content: Any, msg_type: str) -> list[dict]:
+        """从富文本（post）正文里补齐 @ 提及。
+
+        Bot @Bot 只能发 post，而 SDK 的 ``message.mentions`` 对 post 不一定
+        填全；不补这一步，机器人之间的互相 @ 会全部被当成「没人叫我」。
+        """
+        if str(msg_type or "").lower() != "post":
+            return []
+        try:
+            payload = json.loads(content) if isinstance(content, str) else content
+        except (json.JSONDecodeError, TypeError):
+            return []
+        if not isinstance(payload, dict):
+            return []
+
+        paragraphs = payload.get("content")
+        if not isinstance(paragraphs, list):
+            for locale in ("zh_cn", "en_us", "ja_jp"):
+                candidate = payload.get(locale)
+                if isinstance(candidate, dict) and isinstance(candidate.get("content"), list):
+                    paragraphs = candidate["content"]
+                    break
+        if not isinstance(paragraphs, list):
+            return []
+
+        mentions: list[dict] = []
+        seen: set[str] = set()
+        for paragraph in paragraphs:
+            if not isinstance(paragraph, list):
+                continue
+            for element in paragraph:
+                if not isinstance(element, dict) or str(element.get("tag") or "") != "at":
+                    continue
+                open_id = str(element.get("user_id") or "").strip()
+                name = str(element.get("user_name") or "").strip()
+                if not open_id and not name:
+                    continue
+                dedupe_key = open_id or name
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                mentions.append(
+                    {
+                        "key": "",
+                        "name": name,
+                        "id": {"open_id": open_id} if open_id else {},
+                    }
+                )
+        return mentions
+
+    @staticmethod
+    def _merge_mentions(*groups: list[dict]) -> list[dict]:
+        """合并多路 @ 提及，按 open_id / 名称去重。"""
+        merged: list[dict] = []
+        seen: set[str] = set()
+        for group in groups:
+            for mention in group or []:
+                mention_id = (mention or {}).get("id") or {}
+                key = str(mention_id.get("open_id") or "") or str(
+                    (mention or {}).get("name") or ""
+                )
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                merged.append(mention)
+        return merged
 
     def on_ignored_event(self, data: Any) -> None:
         """忽略不影响业务的飞书事件，避免 SDK 输出 processor not found。"""

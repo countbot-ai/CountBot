@@ -1,4 +1,4 @@
-"""频道会话管理。"""
+"""频道会话管理（Mixin）：从 handler.py 拆出的路由键/列表范围记忆、会话查找创建（含主账号群共享路由）与非主机器人问答镜像到主群会话。"""
 
 import json
 from typing import Dict, List, Optional
@@ -247,7 +247,13 @@ class ChannelSessionMixin:
                 role="assistant",
                 content=assistant_content,
                 message_context=_encode_message_context(
-                    self._build_assistant_message_context(msg, primary_route)
+                    self._build_assistant_message_context(
+                        msg,
+                        primary_route,
+                        assistant_bot_label=str(
+                            primary_route.get("target_bot_label") or ""
+                        ),
+                    )
                 ),
             )
 

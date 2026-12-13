@@ -766,6 +766,16 @@ You are "{ai_name}", a dedicated assistant running inside CountBot.
                 parts_line.append(f"Account ID: {account_id}")
             blocks.append("## Channel\n" + " | ".join(parts_line))
 
+            # 群内机器人同事：让模型知道自己不是唯一机器人，也知道能交给谁
+            try:
+                from backend.modules.channels.peers import peers_context_block
+
+                peers_block = peers_context_block(channel, account_id)
+                if peers_block:
+                    blocks.append(peers_block)
+            except Exception as e:
+                logger.debug(f"Failed to build peers context: {e}")
+
         return "\n\n".join(blocks)
 
     def _memory_context_block(self) -> str:

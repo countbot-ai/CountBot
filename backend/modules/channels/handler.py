@@ -323,6 +323,8 @@ class ChannelMessageHandler(
             content = await self._promote_inbound_media(msg, content)
             session_route = _resolve_session_route(msg)
             user_message_context = self._build_user_message_context(msg, session_route)
+            # 先落群共享时间线：即使这条消息最终不回复，也是其他机器人下一轮的上下文
+            await self._record_inbound_group_message(msg, session_route)
             model_input = _format_message_for_model("user", content, user_message_context)
             mentioned_team = None
             team_finder = getattr(self.context_builder, "_find_mentioned_team", None)
@@ -409,7 +411,11 @@ class ChannelMessageHandler(
                         content,
                         message_context=user_message_context,
                     )
-                entry = gate.enqueue_pending(session_id, content)
+                entry = gate.enqueue_pending(
+                    session_id,
+                    content,
+                    speaker_label=self._build_speaker_label(msg, session_route),
+                )
                 logger.info(
                     f"[{msg.channel}] Session {session_id} busy, message queued "
                     f"for in-flight turn (pending_id={entry.id})"
@@ -465,8 +471,17 @@ class ChannelMessageHandler(
                 session_id,
                 max_history_messages=runtime_config.persona_config.max_history_messages,
                 summary_provider=active_provider,
+                exclude_message_id=(
+                    str((msg.metadata or {}).get("_timeline_message_id") or "") or None
+                ),
+                exclude_content=content,
             )
-            if history and history[-1].get("role") == "user":
+            # 群会话历史已按时间线重建且排除了当前这条，消息表路径才需要剥掉刚落库的 user
+            if (
+                history
+                and history[-1].get("role") == "user"
+                and not await self._uses_group_history(session_id)
+            ):
                 history = history[:-1]
 
             if runtime_config.use_custom_config:
@@ -553,6 +568,16 @@ class ChannelMessageHandler(
                 turn_token_acquired=turn_token_acquired,
                 typing_session_key=typing_session_key,
             )
+
+    def _build_speaker_label(self, msg: InboundMessage, session_route: Dict[str, object]) -> str:
+        """群聊插话的说话人标签，多人同时说话时不至于串成匿名块。"""
+        if not bool(session_route.get("is_group")):
+            return ""
+        name = str(session_route.get("sender_name") or msg.sender_id or "").strip()
+        target = str(session_route.get("target_bot_label") or "").strip()
+        if name and target:
+            return f"{name}→{target}"
+        return name or target
 
     async def _maybe_notify_queued(self, msg: InboundMessage, session_id: str) -> None:
         """群聊忙碌时通过渠道能力发送排队卡片（目前由飞书实现）。"""

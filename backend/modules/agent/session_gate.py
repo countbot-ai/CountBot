@@ -15,9 +15,12 @@ class PendingMessage:
 
     ``consumed`` 是防止重复处理的关键：消息被正在执行的那一轮取走并插入上下文后
     置为 True，它自己随后获得执行权时据此直接跳过，避免同一条消息被回复两次。
+
+    ``speaker_label`` 仅群聊使用，避免多人消息被压成无署名拼接块。
     """
 
     text: str
+    speaker_label: str = ""
     created_at: float = field(default_factory=time.monotonic)
     consumed: bool = False
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -141,13 +144,21 @@ class SessionTurnGate:
     # 排队消息（插话）收件箱
     # ------------------------------------------------------------------
 
-    def enqueue_pending(self, session_id: str, text: str) -> PendingMessage:
+    def enqueue_pending(
+        self,
+        session_id: str,
+        text: str,
+        speaker_label: str = "",
+    ) -> PendingMessage:
         """登记一条等待插入当前轮次的消息。
 
         只有在该会话已有处理在进行时才有意义：调用方先判断 ``is_busy`` 再登记，
         否则消息应当直接开新的一轮处理。
+
+        Args:
+            speaker_label: 群聊里的说话人标签（如 ``张三→机器人[A]``）；私聊留空。
         """
-        entry = PendingMessage(text=str(text or ""))
+        entry = PendingMessage(text=str(text or ""), speaker_label=str(speaker_label or ""))
         self._pending.setdefault(session_id, []).append(entry)
         logger.info(
             f"Session {session_id} queued a message for in-flight turn "
@@ -175,7 +186,15 @@ class SessionTurnGate:
             entry.consumed = True
         self._pending.pop(session_id, None)
 
-        text = "\n".join(entry.text.strip() for entry in taken if entry.text.strip())
+        # 有说话人标签时逐条渲染，避免群聊里多人同时说话被压成一个匿名块。
+        if any(entry.speaker_label for entry in taken):
+            text = "\n".join(
+                f"- [{entry.speaker_label or '未知成员'}] {entry.text.strip()}"
+                for entry in taken
+                if entry.text.strip()
+            )
+        else:
+            text = "\n".join(entry.text.strip() for entry in taken if entry.text.strip())
         if not text:
             return None
 
@@ -207,11 +226,14 @@ class SessionTurnGate:
         的新消息重新处理，避免用户说的话石沉大海。
         """
         entries = self._pending.pop(session_id, None) or []
-        pending = [
-            entry.text.strip()
-            for entry in entries
-            if not entry.consumed and entry.text.strip()
-        ]
+        pending = []
+        for entry in entries:
+            text = entry.text.strip()
+            if entry.consumed or not text:
+                continue
+            if entry.speaker_label:
+                text = f"[{entry.speaker_label}] {text}"
+            pending.append(text)
         if pending:
             logger.info(
                 f"Session {session_id} drains {len(pending)} unconsumed queued "

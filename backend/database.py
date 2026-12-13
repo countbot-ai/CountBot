@@ -357,7 +357,9 @@ async def init_db() -> None:
     from backend.models import (  # noqa: F401
         AgentTeam,
         AuditLog,
+        ChannelBotIdentity,
         CronJob,
+        GroupTimelineEntry,
         Message,
         ModelUsage,
         Personality,

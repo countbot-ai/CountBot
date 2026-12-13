@@ -412,6 +412,22 @@ class ChannelAccountConfig(BaseModel):
         default="",
         description="默认外部编程代理 profile 名称，如 codex、claude",
     )
+    # 多机器人协同：群聊共享时间线，被 @ 与未被 @ 的消息都进上下文
+    group_context_enabled: bool = Field(
+        default=True, description="群聊是否写入共享时间线并在每轮重建上下文"
+    )
+    group_context_max_messages: int = Field(
+        default=100, description="每轮注入的群聊历史条数上限"
+    )
+    group_context_window_hours: int = Field(
+        default=72, description="群聊共享上下文的回看时间窗（小时）"
+    )
+    handoff_enabled: bool = Field(
+        default=True, description="是否允许机器人把任务移交给同渠道的其他机器人"
+    )
+    handoff_max_hops: int = Field(
+        default=3, description="机器人间任务移交的最大跳数，用于防止协作死循环"
+    )
 
 
 class TelegramAccountConfig(ChannelAccountConfig):
@@ -480,6 +496,16 @@ class FeishuAccountConfig(ChannelAccountConfig):
     )
     group_topic_enabled: bool = Field(
         default=True, description="是否按飞书话题（thread）拆分独立会话"
+    )
+    group_reply_mention_sender: bool = Field(
+        default=True, description="群聊回复时是否 @ 提问者（仅对普通用户）"
+    )
+    group_backfill_enabled: bool = Field(
+        default=True,
+        description="首次进入群聊时是否用会话历史接口回填共享时间线（需要 im:message 权限）",
+    )
+    group_backfill_limit: int = Field(
+        default=30, description="会话历史回填的条数上限（飞书单页最多 50 条）"
     )
 
 

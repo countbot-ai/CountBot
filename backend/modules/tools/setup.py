@@ -191,7 +191,17 @@ def register_all_tools(
             logger.debug("Registered send_media tool")
         except Exception as e:
             logger.error(f"Failed to register send_media tool: {e}")
-    
+
+    # 5.1 注册跨机器人任务移交工具（群内多机器人协同）
+    if channel_manager is not None:
+        try:
+            from backend.modules.tools.handoff import HandoffToBotTool
+
+            tools.register(HandoffToBotTool(channel_manager=channel_manager))
+            logger.debug("Registered handoff_to_bot tool")
+        except Exception as e:
+            logger.error(f"Failed to register handoff_to_bot tool: {e}")
+
     # 6. 注册截图工具
     try:
         from backend.modules.tools.screenshot import ScreenshotTool

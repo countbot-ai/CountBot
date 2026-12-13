@@ -14,6 +14,7 @@ import uuid
 from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from multiprocessing import Process, Queue
 from pathlib import Path
@@ -242,6 +243,12 @@ class FeishuChannel(BaseChannel):
         self._tenant_token_expires_at: float = 0.0
         # 群成员目录缓存：chat_id -> ({open_id: name}, expire_at)
         self._chat_member_cache: Dict[str, Tuple[Dict[str, str], float]] = {}
+        # 多机器人：身份接口不可用时是否还允许「单 @ 兜底」。配置了多个飞书
+        # 账号时兜底会让所有机器人抢答，因此只在单账号场景保留。
+        self._mention_fallback_warned = False
+        # 每个群只回填一次。
+        self._backfill_attempted: Dict[str, bool] = {}
+        self._backfill_warned = False
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -471,6 +478,11 @@ class FeishuChannel(BaseChannel):
 
             chat_type = self._normalize_chat_type(msg_data.get("chat_type"))
             msg_type = str(msg_data.get("msg_type") or "").strip().lower()
+            # 飞书会给出 sender_type（user / bot）；多机器人协同必须靠它区分
+            # 「人在说话」和「同事机器人在说话」。
+            sender_type = str(msg_data.get("sender_type") or "user").strip().lower()
+            if sender_type not in {"user", "bot"}:
+                sender_type = "user"
 
             is_group_chat = chat_type == "group"
             if is_group_chat and (not sender_name or sender_name == sender_id):
@@ -481,16 +493,38 @@ class FeishuChannel(BaseChannel):
             thread_id = str(
                 msg_data.get("thread_id") or msg_data.get("root_id") or ""
             ).strip()
+            if not bool(getattr(self.config, "group_topic_enabled", True)):
+                thread_id = ""
+
+            mentioned = False
+            target_accounts: List[str] = []
+            timeline_recorded = False
             if is_group_chat:
                 if not bool(getattr(self.config, "group_enabled", True)):
                     logger.debug(f"[Feishu] Group disabled, ignored: {message_id}")
                     return
-                if bool(getattr(self.config, "group_require_mention", True)):
-                    if not await self._is_bot_mentioned(msg_data):
-                        logger.debug(f"[Feishu] Group message without bot mention, ignored: {message_id}")
-                        return
-            if not bool(getattr(self.config, "group_topic_enabled", True)):
-                thread_id = ""
+
+                target_accounts = await self._resolve_target_accounts(msg_data)
+                mentioned = await self._is_bot_mentioned(msg_data) if msg_data.get("mentions") else False
+
+                # 首次进群回填历史，补齐重启断档。
+                await self._maybe_backfill_group_history(chat_id, thread_id)
+
+                # 先落时间线，再判断是否回复。
+                timeline_recorded = await self._record_group_message_timeline(
+                    message_id=message_id,
+                    chat_id=chat_id,
+                    thread_id=thread_id,
+                    sender_id=sender_id,
+                    sender_name=sender_name,
+                    sender_type=sender_type,
+                    content=self._message_text_preview(msg_data, msg_type),
+                    target_accounts=target_accounts,
+                )
+
+                if bool(getattr(self.config, "group_require_mention", True)) and not mentioned:
+                    logger.debug(f"[Feishu] Group message without bot mention, ignored: {message_id}")
+                    return
 
             await self._add_reaction(message_id, "THUMBSUP")
 
@@ -501,6 +535,9 @@ class FeishuChannel(BaseChannel):
                     content = json.loads(msg_data["content"]).get("text", "")
                 except json.JSONDecodeError:
                     content = msg_data["content"] or ""
+            elif msg_type == "post":
+                # Bot 互 @ 只能走 post，不解析会变成一句 "[post]"。
+                content = self._parse_post_text(msg_data.get("content"))
             elif msg_type in {"image", "file", "audio", "video", "media", "sticker"}:
                 content, media_files = await self._handle_media_message(
                     msg_type, msg_data["content"], message_id
@@ -509,13 +546,23 @@ class FeishuChannel(BaseChannel):
                 content = _MSG_TYPE_MAP.get(msg_type, f"[{msg_type}]")
 
             if not content and not media_files:
-                return
+                if is_group_chat and mentioned:
+                    # 只 @ 不带正文也要给模型一个可回应的落点，否则用户看到「已读不回」。
+                    content = "（对方只 @ 了你，没有写具体内容。请简短回应，并询问需要什么帮助。）"
+                else:
+                    return
 
             reply_to = chat_id if is_group_chat else sender_id
             receive_id_type = "chat_id" if is_group_chat else "open_id"
             chat_key = self._build_stream_chat_key(reply_to, receive_id_type)
             # 话题群里用源消息作为线程回复锚点，保证回复落在同一话题下。
             thread_reply_message_id = message_id if (is_group_chat and thread_id) else None
+            # 群聊回复带上 @ 提问者：多机器人同时在群里时，人能看清谁在回答谁。
+            reply_mention_prefix = self._build_reply_mention_prefix(
+                sender_id=sender_id,
+                sender_type=sender_type,
+                is_group_chat=is_group_chat,
+            )
 
             if self._is_abort_command(content):
                 await self._abort_active_stream_fast(chat_key, trigger_text=content)
@@ -594,6 +641,8 @@ class FeishuChannel(BaseChannel):
                 )
                 if not final_text:
                     final_text = "抱歉，未能生成回复，请稍后重试。"
+                if reply_mention_prefix:
+                    final_text = reply_mention_prefix + final_text
 
                 state = progressive_stream["state"]
                 if state and not state.is_terminal:
@@ -648,6 +697,7 @@ class FeishuChannel(BaseChannel):
             metadata = {
                 "message_id": message_id,
                 "sender_name": sender_name,
+                "sender_type": sender_type,
                 "chat_type": chat_type,
                 "msg_type": msg_type,
                 "create_time": create_time,
@@ -656,6 +706,13 @@ class FeishuChannel(BaseChannel):
                 "parent_id": msg_data.get("parent_id"),
                 "thread_reply_message_id": thread_reply_message_id,
                 "mentions": msg_data.get("mentions") or [],
+                "mentioned": mentioned,
+                "target_account_ids": target_accounts,
+                "reply_mention_open_id": (
+                    sender_id if (is_group_chat and sender_type == "user") else None
+                ),
+                "_timeline_recorded": timeline_recorded,
+                "_timeline_message_id": message_id if timeline_recorded else None,
                 "_stream_handler": stream_handler,
                 "_stream_abort_handler": abort_stream_handler,
                 "_tool_event_handler": tool_event_handler,
@@ -795,20 +852,36 @@ class FeishuChannel(BaseChannel):
             self._bot_identity = identity
             self._bot_identity_expires_at = now + 30 * 60
             self._bot_identity_retry_at = 0.0
+            try:
+                from backend.modules.channels.group_timeline import register_bot_identity
+
+                await register_bot_identity(
+                    channel="feishu",
+                    account_id=self.account_id,
+                    open_id=identity.get("open_id", ""),
+                    name=identity.get("app_name", ""),
+                )
+            except Exception as exc:
+                logger.debug(f"[Feishu] Failed to register bot identity: {exc}")
         else:
             self._bot_identity_retry_at = now + 60
         return identity
 
     async def _resolve_group_member_name(self, chat_id: str, sender_id: str) -> str:
         """通过群成员目录解析发送者名称，作为联系人接口的兜底。"""
+        members = await self._load_group_members(chat_id)
+        return members.get(sender_id, "")
+
+    async def _load_group_members(self, chat_id: str) -> Dict[str, str]:
+        """加载群成员目录（open_id → 名称），带 10 分钟缓存。"""
         now = time.time()
         cached = self._chat_member_cache.get(chat_id)
         if cached and now < cached[1]:
-            return cached[0].get(sender_id, "")
+            return cached[0]
 
         token = await self._get_tenant_token()
         if not token:
-            return ""
+            return {}
 
         members: Dict[str, str] = {}
         try:
@@ -828,12 +901,12 @@ class FeishuChannel(BaseChannel):
         except Exception as e:
             logger.debug(f"[Feishu] Failed to load chat members: {e}")
             self._chat_member_cache[chat_id] = ({}, now + 60)
-            return ""
+            return {}
 
         self._chat_member_cache[chat_id] = (members, now + 10 * 60)
         while len(self._chat_member_cache) > 200:
             self._chat_member_cache.pop(next(iter(self._chat_member_cache)))
-        return members.get(sender_id, "")
+        return members
 
     async def _is_bot_mentioned(self, msg_data: Dict[str, Any]) -> bool:
         """判断群聊消息是否 @ 了当前机器人。"""
@@ -854,8 +927,357 @@ class FeishuChannel(BaseChannel):
             if bot_name and mention_name == bot_name:
                 return True
 
-        # 机器人身份接口不可用时，单条 @ 视为在叫机器人，避免群聊完全失联。
+        # 身份接口不可用时，单条 @ 视为在叫机器人，避免群聊完全失联。
+        # 但这只在「本渠道只配置了一个飞书机器人」时成立：多机器人场景下
+        # 任何人 @ 任何一个机器人都会把所有机器人叫起来，等于抢答。
+        if self._configured_account_count() > 1:
+            if not self._mention_fallback_warned:
+                self._mention_fallback_warned = True
+                logger.warning(
+                    "[Feishu] 机器人身份解析失败，多账号场景已禁用「单 @ 兜底」。"
+                    "请检查 app_id/app_secret 与 tenant_access_token 是否可用；"
+                    "同时给需要接收机器人互 @ 的应用开通 "
+                    "im:message.group_at_msg.include_bot:readonly。"
+                )
+            return False
         return len(mentions) == 1
+
+    def _configured_account_count(self) -> int:
+        """当前渠道配置的飞书机器人数量（含主账号）。"""
+        try:
+            from backend.modules.config.loader import config_loader
+
+            channel_config = config_loader.config.channels.feishu
+            count = 1 + len(getattr(channel_config, "accounts", {}) or {})
+            return max(1, count)
+        except Exception:
+            return 1
+
+    # ------------------------------------------------------------------
+    # 群聊共享时间线
+    # ------------------------------------------------------------------
+
+    def _timeline_enabled(self) -> bool:
+        """当前账号是否开启群聊共享上下文。"""
+        try:
+            from backend.modules.channels.peers import resolve_channel_account_config
+
+            cfg = resolve_channel_account_config("feishu", self.account_id)
+            return bool(getattr(cfg, "group_context_enabled", True))
+        except Exception:
+            return True
+
+    def _message_text_preview(self, msg_data: Dict[str, Any], msg_type: str) -> str:
+        """在 mention 过滤前提取可读文本，用于写入共享时间线。"""
+        raw_content = msg_data.get("content")
+        if msg_type == "text":
+            try:
+                return str(json.loads(raw_content).get("text", ""))
+            except (json.JSONDecodeError, TypeError):
+                return str(raw_content or "")
+        if msg_type == "post":
+            return self._parse_post_text(raw_content)
+        return _MSG_TYPE_MAP.get(msg_type, f"[{msg_type}]")
+
+    @staticmethod
+    def _parse_post_text(raw_content: Any) -> str:
+        """把飞书富文本（post）解析成纯文本，保留被 @ 的机器人名。
+
+        Bot @Bot 只能走 post，若这里不解析，机器人之间的呼叫在系统内会变成
+        一句无法理解的 ``[post]``。
+        """
+        try:
+            payload = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+        except json.JSONDecodeError:
+            return str(raw_content or "")
+        if not isinstance(payload, dict):
+            return str(raw_content or "")
+
+        paragraphs = payload.get("content")
+        if not isinstance(paragraphs, list):
+            for locale in ("zh_cn", "en_us", "ja_jp"):
+                candidate = payload.get(locale)
+                if isinstance(candidate, dict) and isinstance(candidate.get("content"), list):
+                    paragraphs = candidate["content"]
+                    break
+        if not isinstance(paragraphs, list):
+            return ""
+
+        lines: List[str] = []
+        for paragraph in paragraphs:
+            if not isinstance(paragraph, list):
+                continue
+            parts: List[str] = []
+            for element in paragraph:
+                if not isinstance(element, dict):
+                    continue
+                tag = str(element.get("tag") or "")
+                if tag == "text":
+                    parts.append(str(element.get("text") or ""))
+                elif tag == "a":
+                    parts.append(str(element.get("text") or ""))
+                elif tag == "at":
+                    mention_name = str(element.get("user_name") or "").strip()
+                    parts.append(f"@{mention_name}" if mention_name else "@机器人")
+            lines.append("".join(parts))
+        return "\n".join(line for line in lines if line.strip())
+
+    async def _resolve_target_accounts(self, msg_data: Dict[str, Any]) -> List[str]:
+        """把 @ 提及里的 open_id 还原成本地机器人账号。"""
+        mentions = msg_data.get("mentions") or []
+        open_ids = [
+            str(((mention or {}).get("id") or {}).get("open_id") or "").strip()
+            for mention in mentions
+        ]
+        open_ids = [item for item in open_ids if item]
+        if not open_ids:
+            return []
+
+        from backend.modules.channels.group_timeline import (
+            resolve_account_ids_for_open_ids,
+        )
+
+        known = await resolve_account_ids_for_open_ids("feishu", open_ids)
+        identity = await self._get_bot_identity()
+        accounts = list(known.values())
+        if identity.get("open_id") and identity["open_id"] in open_ids:
+            accounts.append(self.account_id)
+        # 去重保序
+        return list(dict.fromkeys(str(item) for item in accounts if item))
+
+    async def _record_group_message_timeline(
+        self,
+        *,
+        message_id: str,
+        chat_id: str,
+        thread_id: str,
+        sender_id: str,
+        sender_name: str,
+        sender_type: str,
+        content: str,
+        target_accounts: List[str],
+    ) -> bool:
+        """把群消息写入共享时间线，不区分是否 @ 本机器人。"""
+        if not self._timeline_enabled():
+            return False
+        if not str(content or "").strip():
+            return False
+
+        from backend.modules.channels.group_timeline import record_entry
+
+        sender_account_id = None
+        if sender_type == "bot":
+            from backend.modules.channels.group_timeline import (
+                resolve_account_ids_for_open_ids,
+            )
+
+            mapping = await resolve_account_ids_for_open_ids("feishu", [sender_id])
+            sender_account_id = mapping.get(sender_id)
+
+        await record_entry(
+            channel="feishu",
+            chat_id=chat_id,
+            thread_id=thread_id or None,
+            message_id=message_id,
+            sender_id=sender_id,
+            sender_name=sender_name,
+            sender_type=sender_type,
+            sender_account_id=sender_account_id,
+            target_account_ids=target_accounts,
+            content=content,
+            kind="message",
+        )
+        # True 表示时间线已持有该消息，处理器不再重复入库。
+        return True
+
+    async def _maybe_backfill_group_history(self, chat_id: str, thread_id: str) -> None:
+        """首次收到群消息时回填最近历史（需 im:message 与 im:message.group_msg）。"""
+        if chat_id in self._backfill_attempted:
+            return
+        self._backfill_attempted[chat_id] = True
+        if not self._timeline_enabled():
+            return
+
+        try:
+            from backend.modules.channels.peers import resolve_channel_account_config
+
+            cfg = resolve_channel_account_config("feishu", self.account_id)
+        except Exception:
+            cfg = None
+        if not bool(getattr(cfg, "group_backfill_enabled", True)):
+            return
+        limit = max(1, min(50, int(getattr(cfg, "group_backfill_limit", 30) or 30)))
+
+        token = await self._get_tenant_token()
+        if not token:
+            return
+
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.get(
+                    "https://open.feishu.cn/open-apis/im/v1/messages",
+                    params={
+                        "container_id": chat_id,
+                        "sort_type": "ByCreateTimeDesc",
+                        "page_size": limit,
+                    },
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            payload = response.json()
+        except Exception as e:
+            logger.debug(f"[Feishu] Group history backfill failed: {e}")
+            return
+
+        if payload.get("code") != 0:
+            if not self._backfill_warned:
+                self._backfill_warned = True
+                logger.warning(
+                    "[Feishu] 群历史回填跳过："
+                    f"code={payload.get('code')} msg={payload.get('msg')}；"
+                    "需要 im:message + im:message.group_msg 权限。"
+                )
+            return
+
+        items = list(((payload.get("data") or {}).get("items") or []))
+        if not items:
+            return
+
+        from backend.modules.channels.group_timeline import record_entry
+
+        members = await self._load_group_members(chat_id)
+        recorded = 0
+        # 接口按时间倒序返回，写入时反转为正序。
+        for item in reversed(items):
+            item_type = str(item.get("msg_type") or "").lower()
+            body = item.get("body") or {}
+            raw_content = body.get("content")
+            content = self._message_text_preview(
+                {"content": raw_content}, item_type
+            )
+            if not content.strip():
+                continue
+
+            item_thread = str(item.get("thread_id") or "").strip()
+            if thread_id and item_thread and item_thread != thread_id:
+                continue
+
+            sender = item.get("sender") or {}
+            sender_id = str(sender.get("id") or "").strip()
+            if not sender_id:
+                continue
+            sender_type = str(sender.get("sender_type") or "user").strip().lower()
+            if sender_type not in {"user", "bot"}:
+                sender_type = "user"
+
+            sender_account_id = None
+            from backend.modules.channels.group_timeline import (
+                resolve_account_ids_for_open_ids,
+            )
+
+            if sender_type == "bot":
+                mapping = await resolve_account_ids_for_open_ids("feishu", [sender_id])
+                sender_account_id = mapping.get(sender_id)
+
+            targets = await self._resolve_target_accounts(
+                {"mentions": item.get("mentions") or []}
+            )
+            created_at = None
+            raw_time = item.get("create_time")
+            with suppress(ValueError, TypeError, OSError):
+                created_at = datetime.fromtimestamp(
+                    int(raw_time) / 1000, tz=timezone.utc
+                )
+
+            ok = await record_entry(
+                channel="feishu",
+                chat_id=chat_id,
+                thread_id=item_thread or None,
+                message_id=str(item.get("message_id") or "") or None,
+                sender_id=sender_id,
+                sender_name=members.get(sender_id, ""),
+                sender_type=sender_type,
+                sender_account_id=sender_account_id,
+                target_account_ids=targets,
+                content=content,
+                created_at=created_at,
+            )
+            if ok:
+                recorded += 1
+
+        logger.info(f"[Feishu] Backfilled {recorded} group messages for chat {chat_id}")
+
+    def _group_reply_mention_enabled(self) -> bool:
+        try:
+            from backend.modules.channels.peers import resolve_channel_account_config
+
+            cfg = resolve_channel_account_config("feishu", self.account_id)
+            return bool(getattr(cfg, "group_reply_mention_sender", True))
+        except Exception:
+            return True
+
+    def _build_reply_mention_prefix(
+        self,
+        *,
+        sender_id: str,
+        sender_type: str,
+        is_group_chat: bool,
+    ) -> str:
+        """群聊回复前缀：@ 提问的用户（不 @ 机器人，避免互相叫醒死循环）。"""
+        if not is_group_chat or sender_type != "user":
+            return ""
+        if not self._group_reply_mention_enabled():
+            return ""
+        open_id = str(sender_id or "").strip()
+        if not open_id.startswith("ou_"):
+            return ""
+        return f"<at id={open_id}></at> "
+
+    async def _record_outbound_group_message(
+        self,
+        msg: OutboundMessage,
+        metadata: Dict[str, Any],
+    ) -> None:
+        """把本机器人主动发出的群消息写入共享时间线（去重由调用方标记控制）。"""
+        if str(metadata.get("chat_type") or "").lower() != "group":
+            return
+        if metadata.get("_reply_recorded") or metadata.get("_skip_timeline"):
+            return
+        if not self._timeline_enabled():
+            return
+        content = str(msg.content or "").strip()
+        if not content:
+            return
+
+        from backend.modules.channels.group_timeline import record_entry
+
+        await record_entry(
+            channel="feishu",
+            chat_id=msg.chat_id,
+            thread_id=str(metadata.get("thread_id") or "") or None,
+            sender_id=self.account_id,
+            sender_name=f"机器人[{self.account_id}]",
+            sender_type="bot",
+            sender_account_id=self.account_id,
+            content=content,
+            dedupe=False,
+        )
+        metadata["_reply_recorded"] = True
+
+    def _with_reply_mention(self, content: str, metadata: Optional[Dict[str, Any]]) -> str:
+        """非流式发送路径：给群聊回复补上 @ 提问者。"""
+        metadata = metadata or {}
+        if str(metadata.get("chat_type") or "").lower() != "group":
+            return content
+        prefix = self._build_reply_mention_prefix(
+            sender_id=str(metadata.get("reply_mention_open_id") or ""),
+            sender_type=str(metadata.get("sender_type") or "user"),
+            is_group_chat=True,
+        )
+        if not prefix:
+            return content
+        if content.lstrip().startswith("<at id="):
+            return content
+        return prefix + content
 
     async def _resolve_sender_name(self, sender_id: str, raw_sender_name: Any = None) -> str:
         """优先走缓存，缺失时再调用联系人接口解析 sender_name。"""
@@ -1438,6 +1860,9 @@ class FeishuChannel(BaseChannel):
         try:
             receive_id_type = "chat_id" if msg.chat_id.startswith("oc_") else "open_id"
             metadata = msg.metadata or {}
+            # 命令回执、定时推送等不走 turn 的回复路径，这里补记一次，
+            # 否则群里的其他机器人会漏看这些发言。
+            await self._record_outbound_group_message(msg, metadata)
             thread_message_id = str(
                 metadata.get("thread_reply_message_id")
                 or (metadata.get("message_id") if metadata.get("thread_id") else "")
@@ -1453,7 +1878,7 @@ class FeishuChannel(BaseChannel):
             else:
                 await self._send_card(
                     msg.chat_id,
-                    msg.content,
+                    self._with_reply_mention(msg.content, metadata),
                     receive_id_type,
                     thread_message_id=thread_message_id,
                 )

@@ -45,6 +45,9 @@ It is designed for multi-user scenarios: one server hosts multiple isolated tena
 5. **Security and quota governance**
    Workspace path restrictions, command guard, outbound URL SSRF validation, key isolation, shared-model daily limits, session serialization, usage statistics and audit logs.
 
+6. **Multi-bot group collaboration**
+   Several bots in one group used to be blind to each other: each only saw messages that mentioned it, so context broke and one bot could not hand work to another. A shared `group_timeline` now makes the group the unit of context — every bot reads the same history, its own lines stay `assistant` while peers become `user` with a speaker header. `handoff_to_bot` passes tasks across bots over the in-process bus, bounded by `handoff_max_hops`. See `docs/multibot-group-collaboration.md`.
+
 ---
 
 ## Core Capabilities
@@ -52,7 +55,7 @@ It is designed for multi-user scenarios: one server hosts multiple isolated tena
 - **Multi-tenant governance**: separate administrator and regular-user roles. Each tenant has an isolated workspace, session history, long-term memory, skill configuration and model configuration. Administrators can assign shared models, set daily call limits, review usage and audit entries.
 - **Agent / chat dual mode**: Agent mode enables tool calls, skills, team collaboration and workflow orchestration; chat mode does not inject tool definitions or execution rules, reducing context cost for lightweight Q&A.
 - **DeepSeek native capabilities**: DeepSeek is the default API provider with web search, URL reading, document parsing, speech-to-text, text-to-speech and safety checks. Attachments are cached by content hash. Multiple providers and three request protocols are supported, with multi-key rotation and failure cooldown.
-- **IM channels**: Web, Lark, WeCom, WeChat, QQ, DingTalk, Telegram, Weibo, XiaoZhi and ServerChan can be managed from one system.
+- **IM channels**: Web, Lark, WeCom, WeChat, QQ, DingTalk, Telegram, Weibo, XiaoZhi and ServerChan can be managed from one system. Multiple bots in one group share a timeline and can hand tasks to each other.
 - **Tools and extensions**: file read, write, edit, directory listing, web fetching, command execution and screenshots (when optional dependencies are available) can be enabled and combined as needed; the Agent can mix them flexibly in a task. MCP, Wiki knowledge base, skills and external coding agents are also supported.
 
 ---

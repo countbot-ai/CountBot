@@ -2,6 +2,7 @@
 
 from backend.models.agent_team import AgentTeam
 from backend.models.cron_job import CronJob
+from backend.models.group_timeline import ChannelBotIdentity, GroupTimelineEntry
 from backend.models.message import Message
 from backend.models.model_usage import ModelUsage
 from backend.models.personality import Personality
@@ -28,6 +29,8 @@ __all__ = [
     "AgentTeam",
     "Session",
     "Message",
+    "GroupTimelineEntry",
+    "ChannelBotIdentity",
     "Setting",
     "SkillRegistry",
     "UserSkillState",

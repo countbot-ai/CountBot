@@ -206,6 +206,7 @@ def _resolve_session_route(msg: InboundMessage) -> Dict[str, object]:
         "session_scope": session_scope,
         "sender_id": _safe_text(msg.sender_id),
         "sender_name": _resolve_sender_name(msg),
+        "sender_type": _safe_text(metadata.get("sender_type") or "user") or "user",
         "target_bot_label": _format_bot_label(source_account_id),
         "reply_bot_label": _format_bot_label(source_account_id),
         "context_owner_bot_label": _format_bot_label(context_owner_account_id),
@@ -238,12 +239,19 @@ def _format_message_for_model(role: str, content: str, message_context: Optional
 
     if role == "user":
         scope_label = "主机器人群上下文" if session_scope == "group_shared_primary" else "独立机器人群会话"
+        sender_type = _safe_text(message_context.get("sender_type"))
+        if sender_type == "bot":
+            sender_name = f"{sender_name}（机器人）"
         return (
             f"[群聊消息][{scope_label}][发送者:{sender_name}][目标:{target_bot_label}]\n"
             f"{content}"
         )
     if role == "assistant":
-        # 助手历史只保留纯文本，避免模型把内部机器人标签复述到实际回复里。
+        # 自己的发言保持纯文本，避免模型把内部机器人标签复述到实际回复里；
+        # 只有镜像进主会话的「其他机器人发言」才带归属标记，防止认错账。
+        assistant_bot_label = _safe_text(message_context.get("assistant_bot_label"))
+        if assistant_bot_label:
+            return f"[由{assistant_bot_label}发言]\n{content}"
         return content
     return content
 
