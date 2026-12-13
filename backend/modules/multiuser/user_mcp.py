@@ -33,6 +33,26 @@ MAX_DESCRIPTION_LENGTH = 200
 
 MASK_VALUE = "******"
 
+# stdio 策略错误码的中文文案，与本模块其余报错保持一致
+_POLICY_MESSAGES_ZH = {
+    "missing_command": "stdio 方式必须填写 command",
+    "command_metachars": "command 不能包含 shell 元字符",
+    "command_not_single": "command 只能是单个可执行文件，参数请放到 args",
+    "too_many_args": "args 最多 {limit} 项",
+    "arg_type": "args 必须是字符串数组（{kind}）",
+    "arg_too_long": "单个参数不能超过 {limit} 字符",
+    "arg_control_char": "参数不允许包含控制字符",
+    "forbidden_command": "不允许用 '{host}' 启动 MCP",
+    "inline_code": "不允许用 '{host}' 的 {arg} 直接执行代码，请改为指向 MCP 服务脚本",
+    "bare_shell": "'{host}' 需要指定服务脚本，裸 shell 不是 MCP 服务",
+    "shell_needs_chain": "'{host}' 需要用 '/c <命令>' 的形式启动 MCP",
+    "shell_empty_chain": "'{host} {flag}' 后面缺少要执行的命令",
+    "chain_metachars": "命令行不能包含 shell 元字符",
+    "env_forbidden": "不允许设置环境变量 {key}",
+    "env_name_invalid": "环境变量名不合法：{key}",
+    "env_value_type": "环境变量 {key} 的值必须是字符串",
+}
+
 # 用户自建 MCP 的服务器/工具命名空间
 SERVER_ID_PREFIX = "usr-"
 USER_TOOL_PREFIX = "mcp__usr-"
@@ -204,11 +224,13 @@ def _check_stdio(config: McpServerConfig, allowlist: tuple[str, ...]) -> None:
                 raise UserMcpError("参数不允许包含控制字符")
 
     # 与管理员路径同源，加白名单也拦内联代码参数
-    from backend.modules.mcp.stdio_policy import stdio_command_errors
+    from backend.modules.mcp.stdio_policy import render_issue, stdio_command_issues
 
-    policy_errors = stdio_command_errors(command, config.args, config.env)
-    if policy_errors:
-        raise UserMcpError(policy_errors[0])
+    issues = stdio_command_issues(command, config.args, config.env)
+    if issues:
+        code, params = issues[0]
+        template = _POLICY_MESSAGES_ZH.get(code)
+        raise UserMcpError(template.format(**params) if template else render_issue(issues[0]))
 
 
 def _check_env(config: McpServerConfig) -> None:

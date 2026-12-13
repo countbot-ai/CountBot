@@ -238,3 +238,21 @@ def test_tools_execute_blocks_indirect_executors():
     assert response.success is False
     assert response.result == ""
     assert "cannot be invoked directly" in (response.error or "")
+
+
+def test_user_path_policy_errors_are_localized():
+    """用户自建 MCP 的报错全中文，不能混进策略层的英文。"""
+    from backend.modules.multiuser.user_mcp import _check_stdio, UserMcpError
+
+    config = _stdio("python3", ["-c", "print(1)"])
+    with pytest.raises(UserMcpError) as exc:
+        _check_stdio(config, ("python3",))
+    assert "不允许用 'python3'" in str(exc.value)
+    assert str(exc.value).isascii() is False
+
+
+def test_every_policy_code_has_a_chinese_template():
+    from backend.modules.mcp.stdio_policy import MESSAGES
+    from backend.modules.multiuser.user_mcp import _POLICY_MESSAGES_ZH
+
+    assert set(MESSAGES) == set(_POLICY_MESSAGES_ZH)

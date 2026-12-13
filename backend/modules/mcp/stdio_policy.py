@@ -4,9 +4,34 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from backend.modules.config.schema import McpServerConfig
+
+# (错误码, 插值参数)，调用方按自己的语言渲染
+Issue = Tuple[str, Dict[str, str]]
+
+MESSAGES: Dict[str, str] = {
+    "missing_command": "stdio transport requires 'command'",
+    "command_metachars": "Command must not contain shell metacharacters",
+    "command_not_single": "Command must be a single executable; put arguments in 'args'",
+    "too_many_args": "At most {limit} arguments are allowed",
+    "arg_type": "Invalid argument type: {kind}",
+    "arg_too_long": "Argument exceeds {limit} characters",
+    "arg_control_char": "Argument must not contain control characters",
+    "forbidden_command": "Command is not allowed as an MCP launcher: '{host}'",
+    "inline_code": (
+        "Inline code execution is not allowed for '{host}' (argument '{arg}'); "
+        "point it at an MCP server script instead"
+    ),
+    "bare_shell": "'{host}' needs a server script file; a bare shell is not an MCP server",
+    "shell_needs_chain": "'{host}' needs '/c <command>' to launch an MCP server",
+    "shell_empty_chain": "'{host} {flag}' needs a command to run",
+    "chain_metachars": "Shell command line must not contain shell metacharacters",
+    "env_forbidden": "Environment variable is not allowed: {key}",
+    "env_name_invalid": "Invalid environment variable name: {key}",
+    "env_value_type": "Environment variable '{key}' must be a string",
+}
 
 MAX_ARGS = 30
 MAX_ARG_LENGTH = 2048
@@ -99,41 +124,35 @@ def _is_executable_path(raw: str) -> bool:
         return False
 
 
-def _inline_flag_error(host: str, arg: str) -> Optional[str]:
+def _inline_flag_issue(host: str, arg: str) -> Optional[Issue]:
     flags = _INLINE_CODE_FLAGS.get(host)
     if not flags:
         return None
-    token = arg.strip()
-    if token.lower() in flags:
-        return (
-            f"Inline code execution is not allowed for '{host}' "
-            f"(argument '{arg}'); point it at an MCP server script instead"
-        )
+    if arg.strip().lower() in flags:
+        return ("inline_code", {"host": host, "arg": arg})
     return None
 
 
-def _chain_errors(tokens: Sequence[str], depth: int = 0) -> List[str]:
+def _chain_issues(tokens: Sequence[str], depth: int = 0) -> List[Issue]:
     """把 tokens[0] 当命令、其余当参数判定；包装器链递归展开。"""
     if not tokens or depth > _MAX_WRAPPER_DEPTH:
         return []
     host = command_basename(tokens[0])
     rest = [t for t in tokens[1:] if isinstance(t, str)]
-    errors: List[str] = []
+    issues: List[Issue] = []
 
     if host in FORBIDDEN_COMMANDS:
-        errors.append(f"Command is not allowed as an MCP launcher: '{host}'")
+        issues.append(("forbidden_command", {"host": host}))
 
     for arg in rest:
-        err = _inline_flag_error(host, arg)
-        if err:
-            errors.append(err)
+        issue = _inline_flag_issue(host, arg)
+        if issue:
+            issues.append(issue)
 
     if host in _SHELL_HOSTS and not any(
         not arg.strip().startswith("-") for arg in rest
     ):
-        errors.append(
-            f"'{host}' needs a server script file; a bare shell is not an MCP server"
-        )
+        issues.append(("bare_shell", {"host": host}))
 
     if host in _SHELL_CHAIN_HOSTS:
         # cmd /d /c <command line>：把 /c 之后当新命令行继续判定
@@ -142,17 +161,16 @@ def _chain_errors(tokens: Sequence[str], depth: int = 0) -> List[str]:
             None,
         )
         if chain_idx is None:
-            errors.append(f"'{host}' needs '/c <command>' to launch an MCP server")
-            return errors
+            issues.append(("shell_needs_chain", {"host": host}))
+            return issues
         tail = rest[chain_idx + 1:]
         if not tail:
-            errors.append(f"'{host} {rest[chain_idx]}' needs a command to run")
-            return errors
-        joined = " ".join(tail)
-        if _COMMAND_META_RE.search(joined):
-            errors.append("Shell command line must not contain shell metacharacters")
-        errors.extend(_chain_errors(tail, depth + 1))
-        return errors
+            issues.append(("shell_empty_chain", {"host": host, "flag": rest[chain_idx]}))
+            return issues
+        if _COMMAND_META_RE.search(" ".join(tail)):
+            issues.append(("chain_metachars", {}))
+        issues.extend(_chain_issues(tail, depth + 1))
+        return issues
 
     if host in _COMMAND_WRAPPERS:
         # env KEY=VAL / uv run / pipx run：跳过选项与赋值再判定
@@ -164,20 +182,69 @@ def _chain_errors(tokens: Sequence[str], depth: int = 0) -> List[str]:
                 if _ENV_ASSIGN_RE.match(token):
                     key = token.split("=", 1)[0]
                     if key.upper() in FORBIDDEN_ENV_KEYS:
-                        errors.append(f"Environment variable is not allowed: {key}")
+                        issues.append(("env_forbidden", {"key": key}))
                 continue
             tail.append(arg)
         if tail:
-            errors.extend(_chain_errors(tail, depth + 1))
+            issues.extend(_chain_issues(tail, depth + 1))
 
     # 参数里再出现解释器时，从该 token 起继续判定
     for idx, arg in enumerate(rest):
         nested = command_basename(arg)
         if nested in _INTERPRETER_HOSTS and nested != host:
-            errors.extend(_chain_errors(rest[idx:], depth + 1))
+            issues.extend(_chain_issues(rest[idx:], depth + 1))
             break
 
-    return errors
+    return issues
+
+
+def stdio_command_issues(
+    command: str,
+    args: Optional[Sequence[str]] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> List[Issue]:
+    """返回 (错误码, 插值参数)，供调用方按自己的语言渲染。"""
+    issues: List[Issue] = []
+    raw = (command or "").strip()
+    if not raw:
+        return [("missing_command", {})]
+
+    if _COMMAND_META_RE.search(raw):
+        issues.append(("command_metachars", {}))
+    # 带空白的真实可执行文件路径合法，其余视为命令与参数混写
+    if any(ch.isspace() for ch in raw) and not _is_executable_path(raw):
+        issues.append(("command_not_single", {}))
+
+    argv: List[str] = list(args or [])
+    if len(argv) > MAX_ARGS:
+        issues.append(("too_many_args", {"limit": str(MAX_ARGS)}))
+    for arg in argv:
+        if not isinstance(arg, str):
+            issues.append(("arg_type", {"kind": type(arg).__name__}))
+            continue
+        if len(arg) > MAX_ARG_LENGTH:
+            issues.append(("arg_too_long", {"limit": str(MAX_ARG_LENGTH)}))
+        if any(ch in arg for ch in ("\x00", "\n", "\r")):
+            issues.append(("arg_control_char", {}))
+
+    issues.extend(_chain_issues([raw, *argv]))
+
+    for key, value in (env or {}).items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
+            issues.append(("env_name_invalid", {"key": repr(key)}))
+            continue
+        if key.upper() in FORBIDDEN_ENV_KEYS:
+            issues.append(("env_forbidden", {"key": key}))
+        if not isinstance(value, str):
+            issues.append(("env_value_type", {"key": key}))
+
+    return issues
+
+
+def render_issue(issue: Issue) -> str:
+    """英文文案，管理端 API 与日志使用。"""
+    code, params = issue
+    return MESSAGES[code].format(**params)
 
 
 def stdio_command_errors(
@@ -186,41 +253,7 @@ def stdio_command_errors(
     env: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """返回结构性安全错误，空列表表示可接受；不判断命令是否在 PATH 中。"""
-    errors: List[str] = []
-    raw = (command or "").strip()
-    if not raw:
-        return ["stdio transport requires 'command'"]
-
-    if _COMMAND_META_RE.search(raw):
-        errors.append("Command must not contain shell metacharacters")
-    # 带空白的真实可执行文件路径合法，其余视为命令与参数混写
-    if any(ch.isspace() for ch in raw) and not _is_executable_path(raw):
-        errors.append("Command must be a single executable; put arguments in 'args'")
-
-    argv: List[str] = list(args or [])
-    if len(argv) > MAX_ARGS:
-        errors.append(f"At most {MAX_ARGS} arguments are allowed")
-    for arg in argv:
-        if not isinstance(arg, str):
-            errors.append(f"Invalid argument type: {type(arg).__name__}")
-            continue
-        if len(arg) > MAX_ARG_LENGTH:
-            errors.append(f"Argument exceeds {MAX_ARG_LENGTH} characters")
-        if any(ch in arg for ch in ("\x00", "\n", "\r")):
-            errors.append("Argument must not contain control characters")
-
-    errors.extend(_chain_errors([raw, *argv]))
-
-    for key, value in (env or {}).items():
-        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
-            errors.append(f"Invalid environment variable name: {key!r}")
-            continue
-        if key.upper() in FORBIDDEN_ENV_KEYS:
-            errors.append(f"Environment variable is not allowed: {key}")
-        if not isinstance(value, str):
-            errors.append(f"Environment variable '{key}' must be a string")
-
-    return errors
+    return [render_issue(i) for i in stdio_command_issues(command, args, env)]
 
 
 def assert_stdio_launch_allowed(config: McpServerConfig) -> None:
