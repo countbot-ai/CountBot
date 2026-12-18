@@ -1061,6 +1061,7 @@
       "vllm": "vLLM",
       "ollama": "Ollama",
       "lm_studio": "LM Studio",
+      "rapid_mlx": "Rapid-MLX",
       "custom_openai": "Custom API (OpenAI Compatible)",
       "custom_anthropic": "Custom API (Anthropic Compatible)",
       "tabs": {

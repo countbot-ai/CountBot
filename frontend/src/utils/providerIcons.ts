@@ -11,6 +11,7 @@
 import type { Component } from 'vue'
 import {
   Boxes,
+  Cpu,
   Droplets,
   Monitor,
   Package,
@@ -124,6 +125,7 @@ const FALLBACK_VISUALS: Record<string, { icon: Component; color: string }> = {
   baichuan: { icon: Droplets, color: '#0b7285' },
   vllm: { icon: Server, color: '#6d28d9' },
   lm_studio: { icon: Monitor, color: '#0ea5e9' },
+  rapid_mlx: { icon: Cpu, color: '#f97316' },
   custom_openai: { icon: Plug, color: '#64748b' },
   custom_anthropic: { icon: Plug, color: '#64748b' },
 }

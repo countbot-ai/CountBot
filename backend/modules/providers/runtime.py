@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 from backend.modules.providers.registry import get_all_providers, get_provider_metadata
 
 
-LOCAL_PROVIDER_IDS = {"ollama", "vllm", "lm_studio"}
+LOCAL_PROVIDER_IDS = {"ollama", "vllm", "lm_studio", "rapid_mlx"}
 NO_API_KEY_PROVIDER_IDS = {"custom_openai", "custom_anthropic"}
 
 
