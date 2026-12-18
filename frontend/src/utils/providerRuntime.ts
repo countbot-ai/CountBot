@@ -1,6 +1,6 @@
 import type { ProviderConfig, ProviderMetadata } from '@/api'
 
-const LOCAL_PROVIDER_IDS = new Set(['ollama', 'vllm', 'lm_studio'])
+const LOCAL_PROVIDER_IDS = new Set(['ollama', 'vllm', 'lm_studio', 'rapid_mlx'])
 const NO_API_KEY_PROVIDER_IDS = new Set(['custom_openai', 'custom_anthropic'])
 const PROVIDER_GROUP_ORDER: Record<string, number> = {
   recommended: 0,
@@ -30,6 +30,7 @@ const THINKING_CONTROL_NOTE_KEYS: Record<string, string> = {
   vllm: 'settings.providers.thinkingControl.notes.compat',
   ollama: 'settings.providers.thinkingControl.notes.compat',
   lm_studio: 'settings.providers.thinkingControl.notes.compat',
+  rapid_mlx: 'settings.providers.thinkingControl.notes.compat',
   custom_openai: 'settings.providers.thinkingControl.notes.compat',
   custom_anthropic: 'settings.providers.thinkingControl.notes.compat',
 }

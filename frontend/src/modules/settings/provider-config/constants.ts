@@ -6,7 +6,7 @@
 import type { ProviderApiType, ProviderConfig, ProviderMetadata } from '@/api'
 
 /** 本地推理服务：不要求 API Key。 */
-export const LOCAL_PROVIDERS = ['ollama', 'vllm', 'lm_studio']
+export const LOCAL_PROVIDERS = ['ollama', 'vllm', 'lm_studio', 'rapid_mlx']
 
 /** 自定义接口：不要求 API Key。 */
 export const NO_API_KEY_PROVIDERS = ['custom_openai', 'custom_anthropic']

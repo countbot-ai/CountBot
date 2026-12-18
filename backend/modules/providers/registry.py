@@ -215,6 +215,17 @@ PROVIDER_REGISTRY = {
         provider_group="local",
         thinking_control_tier="compat",
     ),
+    "rapid_mlx": ProviderMetadata(
+        id="rapid_mlx",
+        name="Rapid-MLX",
+        # Rapid-MLX listens on 127.0.0.1 by default; keeping the literal host
+        # distinct from vLLM's localhost:8000 keeps find_provider_by_api_base unambiguous.
+        default_api_base="http://127.0.0.1:8000/v1",
+        default_model="qwen3.5-4b-4bit",
+        env_key="OPENAI_API_KEY",
+        provider_group="local",
+        thinking_control_tier="compat",
+    ),
     "custom_openai": ProviderMetadata(
         id="custom_openai",
         name="自定义接口 (OpenAI 兼容)",
