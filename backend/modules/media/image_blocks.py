@@ -85,12 +85,15 @@ def build_image_blocks(
             continue
 
         try:
-            encoded = base64.b64encode(candidate.read_bytes()).decode("ascii")
+            data = candidate.read_bytes()
+            encoded = base64.b64encode(data).decode("ascii")
         except OSError as exc:
             logger.warning(f"读取图片附件失败 {normalized}: {exc}")
             result.skipped_paths.append(normalized)
             continue
 
+        # 扩展名只是线索：渠道下载常按固定后缀落盘，字节头才是真实格式
+        media_type = _sniff_image_media_type(data) or media_type
         result.blocks.append(
             {
                 "type": "image",
@@ -124,6 +127,18 @@ def _resolve_media_path(raw_path: str, workspace_root: Path) -> Optional[Path]:
     if not candidate.exists() or not candidate.is_file():
         return None
     return candidate
+
+
+def _sniff_image_media_type(data: bytes) -> Optional[str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def _infer_image_media_type(path: Path) -> Optional[str]:

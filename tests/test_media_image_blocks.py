@@ -63,6 +63,36 @@ def test_build_image_blocks_reads_supported_images_only(tmp_path):
     assert outside.as_posix() in result.skipped_paths
 
 
+def test_build_image_blocks_uses_sniffed_type_over_extension(tmp_path):
+    # 飞书回退下载把 image_key 固定存成 .jpg，但图片实际常是 PNG/WebP；
+    # Anthropic 会以 "Image does not match the provided media type" 拒绝。
+    workspace = tmp_path / "ws"
+    webp = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+    gif = b"GIF89a" + b"\x00" * 16
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+    _write_image(workspace / "uploads" / "png_as.jpg")
+    (workspace / "uploads" / "webp_as.png").write_bytes(webp)
+    (workspace / "uploads" / "gif_as.jpeg").write_bytes(gif)
+    (workspace / "uploads" / "jpeg_as.webp").write_bytes(jpeg)
+
+    result = build_image_blocks(
+        [
+            "uploads/png_as.jpg",
+            "uploads/webp_as.png",
+            "uploads/gif_as.jpeg",
+            "uploads/jpeg_as.webp",
+        ],
+        workspace=workspace,
+    )
+
+    assert [block["media_type"] for block in result.blocks] == [
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/jpeg",
+    ]
+
+
 def test_build_image_blocks_skips_oversized_image(tmp_path):
     workspace = tmp_path / "ws"
     oversized = workspace / "uploads" / "big.png"
